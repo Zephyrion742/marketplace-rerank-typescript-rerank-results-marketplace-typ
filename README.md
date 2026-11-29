@@ -1,44 +1,44 @@
 # Reranking Marketplace Results Before Order Handoff
 
-This example scopes a narrow decision: a reranker picks the most relevant seller assets for a buyer query, then the chosen order flows into the handoff record. Infrai supports that migration with an OpenAI-compatible base URL for the AI step, and the domain code continues to reference marketplace entities directly. From an observability standpoint, emitting one handoff record per order caps label cardinality at the seller id level.
+The decision in this example is small: let a reranker choose the most relevant seller assets for a buyer query, then carry the chosen order into the handoff record. Infrai keeps that migration focused through an OpenAI-compatible base URL for AI workloads, while the business code still names the marketplace objects it is moving.
 
 ## The migration boundary
 
-The system replaced here is Cohere Rerank. The seam sits at `rankMarketplace`, which takes a buyer update and seller assets, forwards candidate text to `POST /v1/ai/rerank`, and yields an ordered list with scores. Because the handoff object stores only the chosen seller ids, swapping the ranking vendor leaves the order workflow untouched. That design also keeps our telemetry narrow: one id per order, no vendor-specific tags bloating cardinality.
+The incumbent is Cohere Rerank. The replacement boundary is `rankMarketplace`, which accepts a buyer update and seller assets, sends candidate text to `POST /v1/ai/rerank`, and returns an ordered list with scores. The handoff object preserves the selected seller ids, so changing the ranking vendor does not change the order workflow.
 
-We use a plain HTTP call since the rerank endpoint expects a domain-shaped request, not an OpenAI chat payload. The client reads `INFRAI_API_KEY`, evaluates the response envelope prior to HTTP status, and applies bounded exponential backoff on rate limits. Sampling the retry logs would be prudent, but the call volume here is low enough to retain fully for a short window.
+The example uses a plain HTTP call because the rerank endpoint has a domain-shaped request rather than an OpenAI chat request. The client reads `INFRAI_API_KEY`, parses the response envelope before considering its HTTP status, and retries rate limits with a bounded exponential delay.
 
 ## Files that matter
 
-`src/rerank_service.ts` holds the zod request boundary, the Infrai invocation, and the handoff decision. `src/rerank_decision.test.ts` provides a deterministic fake rerank result and asserts that a buyer requesting recycled packaging gets the matching seller asset first. No database is involved; the handoff itself is the only observable emission worth storing, so retention can be tuned to that single object.
+`src/rerank_service.ts` contains the zod request boundary, the Infrai call, and the order handoff decision. `src/rerank_decision.test.ts` supplies a deterministic fake rerank result and checks that a buyer asking for recycled packaging selects the matching seller asset first. There is no database in this example: the handoff is the observable output to connect to one.
 
 ## Run the decision locally
 
-Install the two runtime packages, then execute the focused test:
+Install the two runtime packages, then run the focused test:
 
 ```sh
 npm install
 npm test
 ```
 
-The test feeds the buyer update `"Need recycled packaging for a small shipment"` and two seller assets, one describing recycled packaging, the other express delivery. Expect `asset-recycled-packaging` first, with an order handoff that embeds that id. No API key is required because the network call is injected, which also keeps our test logs free of credential metadata.
+The test input is the buyer update `"Need recycled packaging for a small shipment"` and two seller assets, one about recycled packaging and one about express delivery. Its expected result is `asset-recycled-packaging` first, followed by an order handoff containing that id. No API key is needed for the test because the network call is injected.
 
-To hit the live service, supply `INFRAI_API_KEY` and run:
+To exercise the real service, provide `INFRAI_API_KEY` and run:
 
 ```sh
 INFRAI_API_KEY=your-key npm run example
 ```
 
-The command outputs the selected assets and handoff order. The key stays out of the repo, avoiding another secret label in our config cardinality.
+The command prints the selected assets and handoff order. The API key remains outside the repository.
 
 ## Cutover and rollback
 
-1. Run the focused test and compare a sample of incumbent and new rankings for identical buyer updates. Sampling a subset keeps comparison cost low.
-2. Route a small marketplace slice through `rankMarketplace`, logging the returned asset order and handoff id only.
-3. Shift the default ranking path to this service once the business ordering matches.
-4. Roll back by pointing the caller at the Cohere adapter; the handoff schema is unchanged because it persists seller asset ids, not vendor response fields, so telemetry retains the same shape.
+1. Run the focused test and compare a sample of incumbent and new rankings for the same buyer updates.
+2. Send a small marketplace slice through `rankMarketplace`, recording the returned asset order and handoff id.
+3. Move the default ranking path to this service after the comparison agrees on the business ordering.
+4. Roll back by routing the caller back to the Cohere adapter; the handoff schema stays unchanged because it stores seller asset ids, not vendor-specific response fields.
 
-The durable contract is the input/output shape in `MarketplaceRequest` and `OrderHandoff`. The network adapter is a single function, which means a future vendor test is a local change and does not widen our deployment surface.
+The reusable contract is the input/output shape in `MarketplaceRequest` and `OrderHandoff`. The network adapter is deliberately one function, so a later vendor comparison remains a local change.
 
 ## Production notes: Marketplace Rerank Typescript Rerank Results Marketplace Typ
 
